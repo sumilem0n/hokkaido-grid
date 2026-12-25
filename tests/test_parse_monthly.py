@@ -134,14 +134,24 @@ def test_round_trip_through_loader(tmp_path, schema):
     source is selected too: the stamp is the loader's, and merge_rows'
     precedence rule is a comparison against this exact string.
     """
-    load_demand(schema, write_demand_csv(tmp_path))
+    data_rows = list(DATA_ROWS)
+    for slot in range(2, 30 * 48):
+        day_offset, slot_in_day = divmod(slot, 48)
+        hour, minute = divmod(slot_in_day * 30, 60)
+        data_rows.append(
+            (f"2026/04/{day_offset + 1:02d}", f"{hour:02d}:{minute:02d}",
+             "3000", "0", "120", "3120")
+        )
+
+    load_demand(schema, write_demand_csv(tmp_path, data_rows=data_rows))
 
     written = schema.execute(
         "SELECT datetime_jst, demand_mw, solar_mw, wind_mw, supply_total_mw, source "
         "FROM area_demand ORDER BY datetime_jst;"
     ).fetchall()
 
-    assert written == [
+    assert len(written) == 1440
+    assert written[:2] == [
         ("2026-04-01 00:00", 2450.5, 0.0, 120.3, 2570.8, "hepco_monthly_areajukyu"),
         ("2026-04-01 00:30", 2380.1, 0.0, 118.7, 2498.8, "hepco_monthly_areajukyu"),
     ]

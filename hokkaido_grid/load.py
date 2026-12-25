@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from hokkaido_grid.errors import SchemaChanged, ShortFile
+from hokkaido_grid.gaps import FMT, expected_periods
 
 logger = logging.getLogger(__name__)
 
@@ -341,6 +342,29 @@ def load_demand(conn: sqlite3.Connection, path: Path) -> None:
                 "refusing to load an incomplete month"
             )
 
+    if not rows:
+        raise ShortFile(f"{path}: no monthly demand readings")
+
+    _, start, end = _month_window(rows)
+    first_day = date.fromisoformat(start[:10])
+    last_day = date.fromisoformat(end[:10]) - timedelta(days=1)
+
+    expected = {
+        period.strftime(FMT)
+        for period in expected_periods(AUTHORITATIVE_SOURCE, first_day, last_day)
+    }
+    present = {row[KEY_COLUMN] for row in rows}
+    missing = sorted(expected - present)
+    unexpected = sorted(present - expected)
+
+    duplicates = len(rows) - len(present)
+    if missing or unexpected or duplicates:
+        raise ShortFile(
+            f"{path}: incomplete monthly timestamps: "
+            f"{len(missing)} missing (first three: {missing[:3]}), "
+            f"{len(unexpected)} unexpected (first three: {unexpected[:3]}), "
+            f"{duplicates} duplicate rows"
+        )
     replace_rows(conn, "area_demand", rows, AUTHORITATIVE_SOURCE)
     logger.info("area_demand: dropped %s blank rows", dropped)
 

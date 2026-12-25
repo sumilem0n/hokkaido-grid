@@ -195,36 +195,6 @@ def test_a_full_reload_of_the_same_month_is_silent(schema, tmp_path):
 
     assert _rows_in(schema, APRIL) == APRIL_ROWS
 
-
-def test_first_load_is_unguarded(schema, tmp_path):
-    """A truncated file into an empty database loads, and nothing objects.
-
-    This records a hole. It does not protect anything, and it should not be
-    read as approval.
-
-    The guard compares what the DELETE removed against what the INSERT wrote.
-    On a first load the DELETE removes nothing, so there is no prior count to
-    be smaller than and the comparison has nothing to say. 198 rows land and
-    the run reports success. The `deleted and` in the condition is that fact
-    written down: without it, `written < deleted` is False for deleted=0
-    anyway, so the clause changes no behaviour -- it is there to be read.
-
-    Closing this needs a different fact than the one replace_rows has. The
-    number of periods a complete month should hold is in gaps.py, which knows
-    that monthly is 48 a day and daily is 47, and the honest fix is to compare
-    against that calendar rather than against the previous load. Until then the
-    detector for a short first load is `gaps`, after the fact, run by a person.
-
-    If someone closes it, this test fails. That failure is the signal that the
-    docstring above has become wrong, not that the new guard has.
-    """
-    short = _month_csv(tmp_path, "april_short.csv", 2026, 4, limit=TRUNCATED_ROWS)
-
-    load_demand(schema, short)
-
-    assert _rows_in(schema, APRIL) == TRUNCATED_ROWS
-
-
 def test_the_rollback_does_not_reach_the_previous_month(schema, tmp_path):
     """The guard's blast radius is one month, the same as the DELETE's.
 
@@ -273,10 +243,6 @@ def test_a_month_whose_last_days_are_dated_but_empty_is_refused(schema, tmp_path
 
     assert _rows_in(schema, SEPTEMBER) == 0
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="backfill decision 6 is not built: a short first load is not refused",
-)
 def test_a_truncated_first_load_is_refused(schema, tmp_path):
     """A truncated file into an empty database is refused, and nothing is kept.
 
@@ -292,3 +258,49 @@ def test_a_truncated_first_load_is_refused(schema, tmp_path):
         load_demand(schema, short)
 
     assert _rows_in(schema, APRIL) == 0
+
+def test_april_archive_with_off_grid_timestamp_is_refused(schema, tmp_path):
+    lines = _month_lines(2026, 4)
+    index = 2 + 14 * PERIODS_PER_DAY + 20
+    lines[index] = lines[index].replace(",10:00,", ",10:15,")
+
+    path = tmp_path / "april_off_grid.csv"
+    path.write_bytes("\r\n".join(lines).encode("cp932") + b"\r\n")
+
+    with pytest.raises(ShortFile, match="2026-04-15 10:00"):
+        load_demand(schema, path)
+
+    assert _rows_in(schema, APRIL) == 0
+
+def test_off_grid_replacement_preserves_existing_values(schema, tmp_path):
+    april = _month_csv(tmp_path, "april.csv", 2026, 4)
+    load_demand(schema, april)
+
+    query = (
+        "SELECT datetime_jst, demand_mw FROM area_demand "
+        "WHERE source = ? AND datetime_jst LIKE ? "
+        "ORDER BY datetime_jst"
+    )
+    params = (MONTHLY, f"{APRIL}%")
+
+    before = schema.execute(query, params).fetchall()
+    assert len(before) == APRIL_ROWS
+
+    lines = _month_lines(2026, 4)
+    index = 2 + 14 * PERIODS_PER_DAY + 20
+    lines[index] = lines[index].replace(",10:00,", ",10:15,")
+
+    lines[2] = lines[2].replace(
+            ",3000.0,120.0,80.0,3000.0",
+            ",3100.0,120.0,80.0,3100.0",
+    )
+
+    path =tmp_path / "april_off_grid.csv"
+    path.write_bytes("\r\n".join(lines).encode("cp932") + b"\r\n")
+
+    with pytest.raises(ShortFile, match="2026-04-15 10:00"):
+        load_demand(schema, path)
+
+    after = schema.execute(query, params).fetchall()
+
+    assert after == before

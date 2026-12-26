@@ -5,8 +5,89 @@ feeds and stored in SQLite. The daily feed is fetched unattended by cron; the
 monthly archive is loaded from a file. Both land in one table keyed on
 `(datetime_jst, source)`, so that a same-week capture and HEPCO's later corrected
 figure for one half-hour coexist rather than overwrite each other, with a view
-that picks between them at query time. A CLI covers loading and reporting missing
-periods; everything else is a SQL query against the database.
+that picks between them at query time. A CLI covers data loading,
+missing-period detection, peak-demand reporting, and source coverage.
+
+## Quick Start
+
+Prerequisites: Python 3.12 or later, Git, and uv.
+
+Run the following commands from the repository root.
+
+### Install dependencies
+
+```bash
+uv sync --locked
+```
+
+### Initialize an empty database
+
+```bash
+uv run --locked python main.py --config "$PWD/config.toml" init-db
+```
+
+Only run this initialization for a new database.
+
+### Run tests
+
+```bash
+uv run --locked pytest -q
+```
+
+Verified on 26 December 2026: 76 passed, 1 xfailed.
+
+### Run a demand report
+
+```bash
+uv run --locked python main.py report 2026-04-15
+```
+
+The report displays peak observed demand and source coverage.
+Demand data must be loaded before a peak can be calculated.
+
+### Synthetic-data demonstration
+
+Run this demonstration only in a separate fresh clone
+with a newly initialized database. Do not import synthetic
+data into an existing database containing real observations.
+
+Generate a synthetic monthly archive using the existing test helper:
+
+```bash
+PYTHONPATH=tests uv run --locked python - <<'PY'
+from pathlib import Path
+from test_load import _month_csv
+
+_month_csv(
+    Path("data"),
+    "synthetic_202604.csv",
+    2026,
+    4,
+)
+PY
+```
+
+Import the synthetic data:
+
+```bash
+uv run --locked python main.py monthly data/synthetic_202604.csv
+```
+
+Generate a report:
+
+```bash
+uv run --locked python main.py report 2026-04-15
+```
+
+Expected results:
+
+- Imported readings: 1,440
+- Highest observed demand: 3,047 MW at 23:30 JST
+- Daily feed coverage: 0/47
+- Monthly archive coverage: 48/48
+
+These are synthetic values, not actual HEPCO observations.
+Do not commit the generated CSV or database.
 
 ## What this is for
 
@@ -29,7 +110,7 @@ what lets the record survive the retention window.
 - **Not a demand/weather product.** `weather_hourly` exists and April 2026 is
   loaded, but there is no weather fetcher. Weather files are downloaded by hand and
   passed to `main.py weather`.
-- **Not installable.** See Known gaps.
+
 
 ## What would sit next to it
 
@@ -166,7 +247,7 @@ in `FIELDS.md`. They are not restated here.
 
 ## Tests
 
-66 tests, `uv run pytest`.
+77 tests (76 passed, 1 expected failure), `uv run --locked pytest -q`.
 
 The suite pins the decisions that would otherwise break silently: that the four
 error types stay siblings rather than a hierarchy, so a backfill loop's
@@ -189,10 +270,6 @@ not 48. It does not show that the numbers in the database are right.
   is kWh rests on the header assertion in the loader, not on a cross-check. The
   backfill is what would first test all three.
 - **Curtailment covers April 2026 only**, and the monthly file is its only source. The archive has two layouts: 20 columns for 202404–202503 and 22 for 202504 onward, both breaking on a 年度 boundary. The 22-column layout adds 火力出力制御量 and バイオマス出力制御量 (observed by header name, 8 August); solar and wind curtailment are expected in both layouts, which is unverified until a 20-column file is on disk. A thermal or biomass total would step at 2025-04 for reporting reasons rather than grid reasons. Columns must be resolved by name: position 9 (counting from 1) is 火力出力制御量 in the 22-column layout and a different column in the 20-column one. 
-- **`pyproject.toml` has no packages stanza.** No build backend is declared and no
-  package discovery is configured, so the project cannot be installed. Tests pass
-  only because `[tool.pytest.ini_options]` sets `pythonpath = ["."]`, and anything
-  importing `hokkaido_grid` from outside the repo root fails.
 - **The retry layer is not wired in.** `hokkaido_grid/fetch.py` implements backoff,
   `Retry-After` handling and a deadline, but `hepco_daily.fetch` calls
   `requests.get` directly. The only importer of `get_text` is `tools/try_get.py`.
